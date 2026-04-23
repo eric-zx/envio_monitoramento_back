@@ -1,7 +1,9 @@
 fastapi
 uvicorn[standard]
 sqlalchemy
-# psycopg2-binary <-- Deixe comentado
+psycopg2-binary
 alembic
 python-dotenv
 pydantic>=2.9.0
+passlib[bcrypt]
+python-jose[cryptography]

@@ -1,91 +1,95 @@
 from sqlalchemy.orm import Session, joinedload
-from models import Car, Purchase
-from schemas import CarCreate, CarUpdate, PurchaseCreate
-from typing import List, Optional
+from models import Car, Purchase, Client, User
+from schemas import CarCreate, CarUpdate, PurchaseCreate, ClientCreate, UserCreate
+import bcrypt
 
-def get_car(db: Session, car_id: int) -> Optional[Car]:
+def hash_password(password: str) -> str:
+    pwd_bytes = password.encode('utf-8')
+    salt = bcrypt.gensalt()
+    hashed = bcrypt.hashpw(pwd_bytes, salt)
+    return hashed.decode('utf-8')
+
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    return bcrypt.checkpw(plain_password.encode('utf-8'), hashed_password.encode('utf-8'))
+
+def get_user_by_cpf(db: Session, cpf: str):
+    return db.query(User).filter(User.cpf == cpf).first()
+
+def create_user(db: Session, user: UserCreate):
+    hashed_pwd = hash_password(user.password)
+    db_user = User(cpf=user.cpf, password=hashed_pwd, role=user.role)
+    db.add(db_user)
+    db.commit()
+    db.refresh(db_user)
+    return db_user
+
+def authenticate_user(db: Session, cpf: str, password: str):
+    user = get_user_by_cpf(db, cpf)
+    if not user or not verify_password(password, user.password):
+        return None
+    return user
+
+def get_cars(db: Session):
+    return db.query(Car).all()
+
+def get_car(db: Session, car_id: int):
     return db.query(Car).filter(Car.id == car_id).first()
 
-def get_cars(db: Session, skip: int = 0, limit: int = 100) -> List[Car]:
-    return db.query(Car).offset(skip).limit(limit).all()
-
-def get_cars_by_make(db: Session, make: str) -> List[Car]:
-    return db.query(Car).filter(Car.make.ilike(f"%{make}%")).all()
-
-def create_car(db: Session, car: CarCreate) -> Car:
+def create_car(db: Session, car: CarCreate):
     db_car = Car(**car.model_dump())
     db.add(db_car)
     db.commit()
     db.refresh(db_car)
     return db_car
 
-def update_car(db: Session, car_id: int, car_update: CarUpdate) -> Optional[Car]:
-    db_car = db.query(Car).filter(Car.id == car_id).first()
+def update_car(db: Session, car_id: int, car_update: CarUpdate):
+    db_car = get_car(db, car_id)
     if db_car:
-        update_data = car_update.model_dump(exclude_unset=True)
-        for field, value in update_data.items():
-            setattr(db_car, field, value)
+        for key, value in car_update.model_dump(exclude_unset=True).items():
+            setattr(db_car, key, value)
         db.commit()
         db.refresh(db_car)
     return db_car
 
-def delete_car(db: Session, car_id: int) -> bool:
+def delete_car(db: Session, car_id: int):
     db_car = db.query(Car).filter(Car.id == car_id).first()
     if db_car:
-        db.delete(db_car)
-        db.commit()
-        return True
+        try:
+            db.delete(db_car)
+            db.commit()
+            return True
+        except Exception as e:
+            db.rollback()
+            print(f"ERRO NO BANCO DE DADOS: {e}")
+            return False
     return False
 
-# Funções para compras
-def get_purchase(db: Session, purchase_id: int) -> Optional[Purchase]:
-    return db.query(Purchase).options(joinedload(Purchase.car)).filter(Purchase.id == purchase_id).first()
-
-def get_purchases(db: Session, skip: int = 0, limit: int = 100) -> List[Purchase]:
-    return db.query(Purchase).options(joinedload(Purchase.car)).offset(skip).limit(limit).all()
-
-def create_purchase(db: Session, purchase: PurchaseCreate) -> Optional[Purchase]:
-    # Verificar se o carro existe e tem quantidade suficiente
+def create_purchase(db: Session, purchase: PurchaseCreate):
     car = db.query(Car).filter(Car.id == purchase.car_id).first()
-    if not car:
+    client = db.query(Client).filter(Client.id == purchase.client_id).first()
+    if not car or not client or car.quantity < purchase.quantity:
         return None
-
-    if car.quantity < purchase.quantity:
-        return None  # Quantidade insuficiente
-
-    # Calcular preço total
-    total_price = car.price * purchase.quantity
-
-    # Criar compra
     db_purchase = Purchase(
         car_id=purchase.car_id,
-        buyer_name=purchase.buyer_name,
-        buyer_email=purchase.buyer_email,
-        buyer_cpf=purchase.buyer_cpf,
+        client_id=purchase.client_id,
         quantity=purchase.quantity,
-        total_price=total_price
+        total_price=car.price * purchase.quantity
     )
-
-    # Atualizar quantidade do carro
     car.quantity -= purchase.quantity
-
     db.add(db_purchase)
     db.commit()
     db.refresh(db_purchase)
     return db_purchase
 
-def get_purchases_by_cpf(db: Session, cpf: str) -> List[Purchase]:
-    return db.query(Purchase).options(joinedload(Purchase.car)).filter(Purchase.buyer_cpf.ilike(f"%{cpf}%")).all()
+def get_purchases(db: Session):
+    return db.query(Purchase).options(joinedload(Purchase.car), joinedload(Purchase.client)).all()
 
-def delete_purchase(db: Session, purchase_id: int) -> bool:
-    db_purchase = db.query(Purchase).filter(Purchase.id == purchase_id).first()
-    if db_purchase:
-        # Restaurar a quantidade do carro
-        car = db.query(Car).filter(Car.id == db_purchase.car_id).first()
-        if car:
-            car.quantity += db_purchase.quantity
+def get_clients(db: Session):
+    return db.query(Client).all()
 
-        db.delete(db_purchase)
-        db.commit()
-        return True
-    return False
+def create_client(db: Session, client: ClientCreate):
+    db_client = Client(**client.model_dump())
+    db.add(db_client)
+    db.commit()
+    db.refresh(db_client)
+    return db_client
